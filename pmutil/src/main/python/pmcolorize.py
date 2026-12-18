@@ -8,9 +8,8 @@ Created on Feb 22, 2020
 @author: kovi
 """
 from getopt import getopt, GetoptError
-from glob import glob
 from os import remove
-from os.path import isdir, exists
+from os.path import abspath, basename, exists, isdir, join
 from sys import argv
 
 import matplotlib.pyplot as plt
@@ -31,7 +30,7 @@ import pmbase as pm
 class Colorize:
     opt = {}  # command line options
 
-    scaleMethods = ['linear', 'sqrt', 'log', 'asinh', 'hist']
+    scaleMethods = ['auto', 'linear', 'sqrt', 'log', 'asinh', 'hist']
 
     wcs = None
 
@@ -39,6 +38,7 @@ class Colorize:
     SKY_CONVERGENCE = 0.01
     SCALE_RANGE = 256.0
     SCALE_METHOD = 'linear'
+    WHITE_BALANCE_DEFAULTS = {'Ri': 1.8, 'Gi': 1.0, 'Bi': 1.5}
 
     role2color = {
         'V': 'crimson',
@@ -50,13 +50,13 @@ class Colorize:
         'M': 'sandybrown'
     }
 
-    def __init__(self, opt):
+    def __init__(self, opt:dict[str, str | float | int | None]):
         self.opt = opt
         if 'scaleMethod' in self.opt:
             self.SCALE_METHOD = self.opt['scaleMethod']
 
     @staticmethod
-    def doSubtractBackground(rgb):
+    def doSubtractBackground(rgb:list[np.ndarray]) -> None:
         sigma_clip = SigmaClip(sigma=3.0)
         bkg_estimator = MedianBackground()
         for j in range(3):
@@ -69,7 +69,7 @@ class Colorize:
     #            plt.show()
 
     @staticmethod
-    def doHistScaling(img):
+    def doHistScaling(img:np.ndarray) -> np.ndarray:
         # Contrast stretching
         p2, p98 = np.percentile(img, (2, 98))
         img_rescale = exposure.rescale_intensity(img, in_range=(p2, p98))
@@ -81,7 +81,34 @@ class Colorize:
         # Adaptive Equalization
         # return exposure.equalize_adapthist(img, clip_limit=0.03)
 
-    def doScaling(self, img, rgb):
+    @staticmethod
+    def doAutoScaling(rgb):
+        channels = []
+        for channel in rgb:
+            finite = np.isfinite(channel)
+            if not np.any(finite):
+                raise ValueError("Cannot automatically scale an image channel with no finite pixels")
+
+            sky = np.ma.median(SigmaClip(sigma=3.0, maxiters=5)(channel[finite]))
+            channels.append(np.where(finite, np.maximum(channel - float(sky), 0.0), 0.0))
+
+        intensity = (channels[0] + channels[1] + channels[2]) / 3.0
+        positive_intensity = intensity[intensity > 0]
+        if positive_intensity.size == 0:
+            return np.zeros((*intensity.shape, 3), dtype=float)
+
+        stretch = np.percentile(positive_intensity, 99.5)
+        if not np.isfinite(stretch) or stretch <= 0:
+            return np.zeros((*intensity.shape, 3), dtype=float)
+
+        # A shared Lupton stretch preserves channel balance while suppressing sky residuals.
+        return make_lupton_rgb(*channels, stretch=stretch, Q=8.0).astype(float) / 255.0
+
+    def doScaling(self, img, rgb:list[np.ndarray]):
+        if self.SCALE_METHOD == 'auto':
+            img[:, :, :] = self.doAutoScaling(rgb)
+            return
+
         for j in range(3):
             smin, it = img_scale.sky_mean_sig_clip(rgb[j], self.SKY_SIGMA, self.SKY_CONVERGENCE)
             #            pxmax = max(rgb[j].flatten())
@@ -105,22 +132,18 @@ class Colorize:
             #            plt.plot(hist)  # <- or here
             #            plt.show()
 
-            if self.SCALE_METHOD == self.scaleMethods[0]:
+            if self.SCALE_METHOD == 'linear':
                 img[:, :, j] = img_scale.linear(rgb[j], scale_min=smin, scale_max=smax)
-            elif self.SCALE_METHOD == self.scaleMethods[1]:
+            elif self.SCALE_METHOD == 'sqrt':
                 img[:, :, j] = img_scale.sqrt(rgb[j], scale_min=smin, scale_max=smax)
-            elif self.SCALE_METHOD == self.scaleMethods[2]:
+            elif self.SCALE_METHOD == 'log':
                 img[:, :, j] = img_scale.log(rgb[j], scale_min=smin, scale_max=smax)
-            elif self.SCALE_METHOD == self.scaleMethods[3]:
+            elif self.SCALE_METHOD == 'asinh':
                 img[:, :, j] = img_scale.asinh(rgb[j], scale_min=smin, scale_max=smax)
-            elif self.SCALE_METHOD == self.scaleMethods[4]:
+            elif self.SCALE_METHOD == 'hist':
                 img[:, :, j] = self.doHistScaling(rgb[j])
 
-    def doScalingLupton(self, rgb, imgFileName):
-        #        return make_lupton_rgb(rgb[0], rgb[1], rgb[2], stretch=(1/self.opt['scaling']), filename = imgFileName)
-        return make_lupton_rgb(rgb[0], rgb[1], rgb[2], filename=imgFileName)
-
-    def calcXY(self, rc, raName, decName):
+    def calcXY(self, rc, raName:str, decName:str):
         bf = self.opt['baseFolder'].rstrip('/')
 
         # 1. convert refCat to fits format
@@ -154,7 +177,7 @@ class Colorize:
 
         return rc
 
-    def plotStars(self, imgFileName):
+    def plotStars(self, imgFileName:str):
         # TODO: plot photometry result stars (p option)
         # TODO: plot transient result stars and moving objects (t and m options)
 
@@ -190,19 +213,20 @@ class Colorize:
         # save annotated image
         image.convert(mode='RGB').save(annImgFileName)
 
-    def saveImage(self, img, imgFileName):
+    def saveImage(self, img, imgFileName:str) -> None:
         imsave(imgFileName, img)
         if self.opt['color'] == 'all':
             pm.printInfo(f"Color image {imgFileName} created.")
         else:
             pm.printInfo(f"Monochrome {self.opt['color']} image {imgFileName} created.")
 
-    def createImage(self, baseFolder, subFolder, ext, colors):
+    def createImage(self, baseFolder:str, subFolder:str, ext:str, colors:list[str]) -> None:
         # TODO: before addition, images should be reregistered with Gi as reference, for more exact alignment
 
         rgb = []
 
-        imgFileName = f"{baseFolder}/{baseFolder.split('/')[-1]}.jpg"
+        folderName = basename(abspath(baseFolder))
+        imgFileName = join(baseFolder, f"{folderName}.jpg")
 
         for c in colors:
             fitsFileName = f"{baseFolder}/{subFolder}/Combined-{c}.{ext}"
@@ -210,8 +234,9 @@ class Colorize:
             if not exists(fitsFileName):
                 pm.printError(f"image file {fitsFileName} not exists.")
                 return
-            hdu = fits.open(fitsFileName)
-            rgb.append(hdu[0].data)
+            with fits.open(fitsFileName) as hdu:
+                weight = float(hdu[0].header.get('WB', self.WHITE_BALANCE_DEFAULTS[c]))
+                rgb.append(np.asarray(hdu[0].data, dtype=float) * weight)
 
         img = np.zeros((rgb[1].shape[0], rgb[1].shape[1], 3), dtype=float)
 
@@ -220,16 +245,13 @@ class Colorize:
 
         try:
             self.doSubtractBackground(rgb)
-            if self.SCALE_METHOD == 'lupton':
-                img = self.doScalingLupton(rgb, imgFileName)
-            else:
-                self.doScaling(img, rgb)
-                plt.imshow(img)
-                self.saveImage(img, imgFileName)
+            self.doScaling(img, rgb)
+            # plt.imshow(img)
+            self.saveImage(img, imgFileName)
         except ValueError as e:
-            pm.printError("creating color image with %s scaling mathod is failed: %s" % (self.SCALE_METHOD, str(e)))
-            if self.SCALE_METHOD != self.scaleMethods[0]:
-                self.SCALE_METHOD = self.scaleMethods[0]
+            pm.printError("creating color image with %s scaling method is failed: %s" % (self.SCALE_METHOD, str(e)))
+            if self.SCALE_METHOD != 'linear':
+                self.SCALE_METHOD = 'linear'
                 try:
                     self.doScaling(img, rgb)
                     self.saveImage(img, imgFileName)
@@ -255,7 +277,7 @@ class Colorize:
         baseFolderPattern = self.opt['baseFolder']
         print(f'baseFolderPattern: {baseFolderPattern}')
 
-        baseFolders = glob('*' + baseFolderPattern + '*')
+        baseFolders = pmc.findBaseFolders(baseFolderPattern)
         print(f'baseFolders: {baseFolders}')
 
         colors = ['Ri', 'Gi', 'Bi']
@@ -292,11 +314,12 @@ class MainApp:
         print(pm.Blue + "Make color jpeg image from calibrated FITS images." + pm.Color_Off)
         print()
 
-    def usage(self):
+    @staticmethod
+    def usage():
         print("Usage: ppl-colorize [OPTIONS]... [BASE_FOLDER]")
         print()
         print("Mandatory arguments to long options are mandatory for short options too.")
-        print("  -m,  --method arg   scaling method, available values are: linear, sqrt, log, asinh")
+        print("  -m,  --method arg   scaling method, available values are: auto, linear, sqrt, log, asinh, hist")
         print("  -c,  --color arg    use selected color for all channel ; it results monochrome image")
         print("       --scale value  scaling constant")
         print("       --plot arg     plot objects on image ; v - variables, c - comp stars, t - tranzients, f - field stars")

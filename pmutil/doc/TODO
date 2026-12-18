@@ -28,6 +28,53 @@ pmutil TODO
     "scipy>=1.4",	        1.14.1 -> 1.16.3
     "xmltodict>=0.12"	    0.14.2 -> 1.0.2
 
+-NEW pmutil docker image
+
+    - Indítás:
+
+        sudo docker run -it \
+        -v ~/photometry:/photometry \
+        -v /usr/share/astrometry:/usr/share/astrometry \
+        -v ~/.pmlib:/etc/pmutil \
+        pmutil
+
+        - /usr/local/astromerty/data kellett az image-en belül
+            -v /usr/share/astrometry:/usr/local/astrometry/data \
+
+    + Component versions:
+        python          3.11.15
+        FITSH           0.9.4
+        exiftool        13.25
+        astrometry.net  0.97
+        sextractor      2.28.2
+
+    - Base image: python-3-11-15-slim
+        -> 3.12.13-slim
+        -> 3.13.12-slim
+        -> 3.14.3-slim
+
+    + Az astrometry.net datafile-jait kezelni kell
+
+    + a ppl-config kerüljön a csomagba
+        + PMUTIL_CONFIG env változó tartalmazza a helyét
+        + a pmbase-ben kezelni kell az env változót a konfig olvalásakor
+
+    + [BUG] a ppl- scriptek nem tudják importálni a rendes python modult
+
+    + A külső photometry adatokat be kell csatolni
+
+    + a FITSH build-et ki kell törölni a végén, /opt/fitsh-0.9.4.tar.gz és /opt/fitsh-0.9.4 könyvtár
+
+    - [Q] Hogy verziózom az image-et?
+
+    - Kellene egy batch file, amiben meg lehet adni, hogy hol van a photometry meg az astrometry folder,
+        ha az astrometry folder üres, akkor letölti az index file-okat, és elindítja a docker image-et
+        - a konfig könyvtárat is kezelnie kell
+
+    - [Q] Hogyan és hová tudom publikálni az image-et?
+
+    - [BUG] Az asztrometria közben/után megáll, nem történik semmi, csak vár valamire.
+
 -NEW WARNING: AstropyDeprecationWarning: Calling `Table.loc/iloc/loc_indices[index_id, item]` to select `item` from index
     `index_id` is deprecated. Instead select the index using the syntax
     `Table.loc/iloc/loc_indices.with_index(index_id)[item]`.
@@ -55,7 +102,7 @@ pmutil TODO
 	+ II/336/apass9
 	- B/vsx/vsx
 
--NEW: ppl-colorize elszall, ha nem adok meg foldert, ellenorizni kellene, es hibat kiiratni
++NEW: ppl-colorize elszall, ha nem adok meg foldert, ellenorizni kellene, es hibat kiiratni
 
    	+ Traceback (most recent call last):
       File "/home/kovi/bin/ppl-colorize", line 350, in <module>
@@ -79,12 +126,12 @@ pmutil TODO
                              ~~~~^^^
     IndexError: list index out of range
     
-    - ha nincs baseFolder, akkor nem csinal semmit
+    + ha nincs baseFolder, akkor nem csinal semmit
     
         baseFolderPattern: ./
         baseFolders: []
         
-    - ha a baseFolder ./, akkor hibakat ir
+    + ha a baseFolder ./, akkor hibakat ir
     
         baseFolderPattern: .
         baseFolders: ['magnitude_limit.png', '20090717_m57-ann.jpg', '20090717_m57.orig.jpg', 'ref.cat',            '20090717_m57.extended.aavso', 'std_coefficients.png', 'ensemble_parameters.png', '20090717_m57.jpg']
@@ -512,8 +559,11 @@ TECH UPGRADE:
 
 	pmresult:
 
-        - calcAirMass: observer location legyen a konfigban, vagy helység vagy koordináta, legyen base függvény,
+        * calcAirMass: observer location legyen a konfigban, vagy helység vagy koordináta, legyen base függvény,
             ami a koordinátát adja vissza
+            * FITS headerben is lehet: SITELONG, SITELAT, SITEALT/SITEELEV, illetve OBSERVAT (obszervatórium neve)
+            * setupban létrehozni a SITE_LONGITUDE, SITE_LATITUDE, SITE_ALTITUDE, SITE_ADDRESS kulcsokat
+            * doksiba kerüljön bele
 
 		+ BUG: nem kerul bele a comp id es mg
 
@@ -816,12 +866,11 @@ TECH UPGRADE:
 	- a programok ezt nezzek meg eloszor
 
 (558) colorize: astropy.visualization normalizalas
+    - az auto mode most elég jó, lupton normalizását csinál, lehet, hogy erre nem lesz szükség
 
 (559) refcat: astropy.io.votable - egyszerubb votable kezeles 
 
 (534) ppl-refcat: ha coord volt megadva, akkor nézze meg, hogy a változók között van-e olyan, ami elég közel esik a kép közepéhez, és inkább ez legyen a catalog neve.
-
-(482) a command mentes file (calibration, photometry) futtathato script legyen (shebang, cd az indito konyvtarra)	
 
 --- calibration --------------------------------------------
 
