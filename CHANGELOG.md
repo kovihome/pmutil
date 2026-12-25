@@ -7,12 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [[Unreleased]](https://github.com/kovihome/pmutil) - transient search
 ### Added
+- Add `--lrgb` option to create luminance-enhanced LRGB images
 - Add automatic scaling for astronomical images
 - Create report in VSNET format
 - Offline mode
 - Using precalibrated FITS (SeeStar FITS images)
 - New algorithm for aligning and stacking
-- Save graphs with --saveGraph option
+- Save graphs with `--saveGraph` option
 - Manage flat library
 - Archivate raw images and result files
 

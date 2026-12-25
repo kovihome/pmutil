@@ -7,7 +7,7 @@
 Before installing pmutil, you need the packages to be installed:
 
 - **python** 3.8+ for .py scripts
-- python packages: **astroalign**, **astropy**, **astroquery**, **matplotlib**, **numpy**, **pillow**, **photutils**, **rawpy**, **scikit-image**, **scipy**, **xmltodict**
+- python packages: **astroalign**, **astropy**, **astroquery**, **matplotlib**, **numpy**, **pillow**, **photutils**, **rawpy**, **scipy**, **xmltodict**
 - **FITSH** 0.9.3+ (https://fitsh.net)
 - **Astrometry.net** 0.81+ (http://astrometry.net)
 - **SExtractor** 2.19.5+ (http://www.astromatic.net/software/sextractor)

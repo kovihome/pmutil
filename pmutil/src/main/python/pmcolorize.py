@@ -11,20 +11,25 @@ from getopt import getopt, GetoptError
 from os import remove
 from os.path import abspath, basename, exists, isdir, join
 from sys import argv
+from typing import Any
 
-import matplotlib.pyplot as plt
 import numpy as np
+import pmbase as pm
+import pmconventions as pmc
 from PIL import Image, ImageDraw
 from astropy.io import fits
 from astropy.stats import SigmaClip
-from astropy.visualization import make_lupton_rgb
+from astropy.visualization import (
+    AsinhStretch,
+    HistEqStretch,
+    ImageNormalize,
+    LinearStretch,
+    LogStretch,
+    SqrtStretch,
+    make_lupton_rgb,
+)
 from matplotlib.image import imsave
 from photutils.background import Background2D, MedianBackground
-from skimage import exposure
-
-import img_scale
-import pmconventions as pmc
-import pmbase as pm
 
 
 class Colorize:
@@ -34,9 +39,6 @@ class Colorize:
 
     wcs = None
 
-    SKY_SIGMA = 3.0
-    SKY_CONVERGENCE = 0.01
-    SCALE_RANGE = 256.0
     SCALE_METHOD = 'linear'
     WHITE_BALANCE_DEFAULTS = {'Ri': 1.8, 'Gi': 1.0, 'Bi': 1.5}
 
@@ -50,10 +52,10 @@ class Colorize:
         'M': 'sandybrown'
     }
 
-    def __init__(self, opt:dict[str, str | float | int | None]):
+    def __init__(self, opt:dict[str, Any]):
         self.opt = opt
         if 'scaleMethod' in self.opt:
-            self.SCALE_METHOD = self.opt['scaleMethod']
+            self.SCALE_METHOD = str(self.opt['scaleMethod'])
 
     @staticmethod
     def doSubtractBackground(rgb:list[np.ndarray]) -> None:
@@ -67,19 +69,6 @@ class Colorize:
 
     #            plt.imshow(bkg.background, origin='lower', cmap='Greys_r')
     #            plt.show()
-
-    @staticmethod
-    def doHistScaling(img:np.ndarray) -> np.ndarray:
-        # Contrast stretching
-        p2, p98 = np.percentile(img, (2, 98))
-        img_rescale = exposure.rescale_intensity(img, in_range=(p2, p98))
-        return img_rescale
-
-        # Equalization
-        # return exposure.equalize_hist(img)
-
-        # Adaptive Equalization
-        # return exposure.equalize_adapthist(img, clip_limit=0.03)
 
     @staticmethod
     def doAutoScaling(rgb):
@@ -104,44 +93,61 @@ class Colorize:
         # A shared Lupton stretch preserves channel balance while suppressing sky residuals.
         return make_lupton_rgb(*channels, stretch=stretch, Q=8.0).astype(float) / 255.0
 
+    @staticmethod
+    def doAstropyScaling(rgb:list[np.ndarray], method:str) -> np.ndarray:
+        stretch_classes = {
+            'linear': LinearStretch,
+            'sqrt': SqrtStretch,
+            'log': LogStretch,
+            'asinh': AsinhStretch,
+        }
+        channels = []
+        for channel in rgb:
+            finite_channel = np.where(np.isfinite(channel), channel, 0.0)
+            channels.append(np.maximum(finite_channel, 0.0))
+
+        positive = np.concatenate([channel[channel > 0] for channel in channels])
+        if positive.size == 0:
+            return np.zeros((*channels[0].shape, 3), dtype=float)
+
+        scale_max = np.percentile(positive, 99.5)
+        if not np.isfinite(scale_max) or scale_max <= 0:
+            return np.zeros((*channels[0].shape, 3), dtype=float)
+
+        normalized_channels = [np.clip(channel / scale_max, 0.0, 1.0) for channel in channels]
+        if method == 'hist':
+            histogram_data = np.concatenate([channel[channel > 0] for channel in normalized_channels])
+            stretch = HistEqStretch(histogram_data) if np.ptp(histogram_data) > 0 else LinearStretch()
+        else:
+            stretch = stretch_classes[method]()
+
+        normalizer = ImageNormalize(vmin=0.0, vmax=1.0, stretch=stretch, clip=True)
+        return np.stack([np.asarray(normalizer(channel), dtype=float) for channel in normalized_channels], axis=-1)
+
     def doScaling(self, img, rgb:list[np.ndarray]):
         if self.SCALE_METHOD == 'auto':
             img[:, :, :] = self.doAutoScaling(rgb)
             return
 
-        for j in range(3):
-            smin, it = img_scale.sky_mean_sig_clip(rgb[j], self.SKY_SIGMA, self.SKY_CONVERGENCE)
-            #            pxmax = max(rgb[j].flatten())
+        img[:, :, :] = self.doAstropyScaling(rgb, self.SCALE_METHOD)
 
-            smax = int(self.SCALE_RANGE / self.opt['scaling'] + smin)
-            smin = max(smin, 0)
+    @staticmethod
+    def applyLuminance(rgb_image:np.ndarray, luminance:np.ndarray) -> np.ndarray:
+        rgb_luminance = np.sum(rgb_image * np.array([0.2126, 0.7152, 0.0722]), axis=2)
+        ratio = np.divide(luminance, rgb_luminance, out=np.zeros_like(luminance), where=rgb_luminance > 0)
+        lrgb = rgb_image * ratio[:, :, np.newaxis]
+        black = rgb_luminance <= 0
+        lrgb[black] = luminance[black, np.newaxis]
+        return np.clip(lrgb, 0.0, 1.0)
 
-            p2, p98 = np.percentile(rgb[j], (2, 98))
-
-            print(f"Scaling sky mean min={smin}, max={smax}, percentile min={p2}, max={p98}")
-
-            #            hist, bin_edges = np.histogram(rgb[j], bins=256, range=(p2, p98))
-
-            # configure and draw the histogram figure
-            #            plt.figure()
-            #            plt.title("Grayscale Histogram")
-            #            plt.xlabel("grayscale value")
-            #            plt.ylabel("pixel count")
-            #            plt.xlim([0.0, 1.0])  # <- named arguments do not work here
-
-            #            plt.plot(hist)  # <- or here
-            #            plt.show()
-
-            if self.SCALE_METHOD == 'linear':
-                img[:, :, j] = img_scale.linear(rgb[j], scale_min=smin, scale_max=smax)
-            elif self.SCALE_METHOD == 'sqrt':
-                img[:, :, j] = img_scale.sqrt(rgb[j], scale_min=smin, scale_max=smax)
-            elif self.SCALE_METHOD == 'log':
-                img[:, :, j] = img_scale.log(rgb[j], scale_min=smin, scale_max=smax)
-            elif self.SCALE_METHOD == 'asinh':
-                img[:, :, j] = img_scale.asinh(rgb[j], scale_min=smin, scale_max=smax)
-            elif self.SCALE_METHOD == 'hist':
-                img[:, :, j] = self.doHistScaling(rgb[j])
+    def doLrgbScaling(self, img:np.ndarray, rgb:list[np.ndarray]) -> None:
+        self.doScaling(img, rgb)
+        luminance = 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]
+        if self.SCALE_METHOD == 'auto':
+            gray = self.doAutoScaling([luminance, luminance, luminance])[:, :, 0]
+        else:
+            gray = self.doAstropyScaling([luminance, luminance, luminance], self.SCALE_METHOD)[:, :, 0]
+        img[:, :, :] = self.applyLuminance(img, gray)
 
     def calcXY(self, rc, raName:str, decName:str):
         bf = self.opt['baseFolder'].rstrip('/')
@@ -215,7 +221,9 @@ class Colorize:
 
     def saveImage(self, img, imgFileName:str) -> None:
         imsave(imgFileName, img)
-        if self.opt['color'] == 'all':
+        if self.opt.get('lrgb', False):
+            pm.printInfo(f"LRGB image {imgFileName} created.")
+        elif self.opt['color'] == 'all':
             pm.printInfo(f"Color image {imgFileName} created.")
         else:
             pm.printInfo(f"Monochrome {self.opt['color']} image {imgFileName} created.")
@@ -245,19 +253,25 @@ class Colorize:
 
         try:
             self.doSubtractBackground(rgb)
-            self.doScaling(img, rgb)
+            if self.opt.get('lrgb', False):
+                self.doLrgbScaling(img, rgb)
+            else:
+                self.doScaling(img, rgb)
             # plt.imshow(img)
             self.saveImage(img, imgFileName)
         except ValueError as e:
-            pm.printError("creating color image with %s scaling method is failed: %s" % (self.SCALE_METHOD, str(e)))
+            pm.printError(f"creating color image with {self.SCALE_METHOD} scaling method is failed: {str(e)}")
             if self.SCALE_METHOD != 'linear':
                 self.SCALE_METHOD = 'linear'
                 try:
-                    self.doScaling(img, rgb)
+                    if self.opt.get('lrgb', False):
+                        self.doLrgbScaling(img, rgb)
+                    else:
+                        self.doScaling(img, rgb)
                     self.saveImage(img, imgFileName)
                 except ValueError as ex:
-                    pm.printError("creating color image with alternative %s scaling mathod is failed: %s" % (
-                        self.SCALE_METHOD, str(ex)))
+                    pm.printError(
+                        f"creating color image with alternative {self.SCALE_METHOD} scaling mathod is failed: {str(ex)}")
                     return
 
         if self.opt['plot'] is not None:
@@ -280,7 +294,7 @@ class Colorize:
         baseFolders = pmc.findBaseFolders(baseFolderPattern)
         print(f'baseFolders: {baseFolders}')
 
-        colors = ['Ri', 'Gi', 'Bi']
+        colors: list[Any] = ['Ri', 'Gi', 'Bi']
         if self.opt['color'] != 'all':
             colors = [self.opt['color']] * 3
         print(f'colors: {colors}')
@@ -298,14 +312,16 @@ class MainApp:
     # TODO: wb should be command line option somehow
     opt = {
         'scaleMethod': 'linear',
-        'scaling': 1.0,
+        # 'scaling': 1.0,
         'color': 'all',
         'baseFolder': None,
         'plot': None,
+        'lrgb': False,
     }
 
     def __init__(self, argv):
         self.argv = argv
+        self.opt = dict(MainApp.opt)
 
     @staticmethod
     def printTitle():
@@ -321,14 +337,15 @@ class MainApp:
         print("Mandatory arguments to long options are mandatory for short options too.")
         print("  -m,  --method arg   scaling method, available values are: auto, linear, sqrt, log, asinh, hist")
         print("  -c,  --color arg    use selected color for all channel ; it results monochrome image")
-        print("       --scale value  scaling constant")
+        print("       --lrgb         create an LRGB image using luminance from the RGB channels")
+        # print("       --scale value  deprecated; automatic scaling methods ignore this option")
         print("       --plot arg     plot objects on image ; v - variables, c - comp stars, t - tranzients, f - field stars")
         print("  -h,  --help         print this page")
         print()
 
     def processCommands(self):
         try:
-            optlist, args = getopt(self.argv[1:], "c:m:h", ['color=', 'method=', 'scale=', 'plot=', 'help'])
+            optlist, args = getopt(self.argv[1:], "c:m:h", ['color=', 'method=', 'scale=', 'plot=', 'lrgb', 'help'])
         except GetoptError:
             pm.printError('Invalid command line options')
             return
@@ -340,8 +357,8 @@ class MainApp:
                 if a not in Colorize.scaleMethods:
                     pm.printError(f"Invalid scaling method value: {a}")
                 self.opt['scaleMethod'] = a
-            elif o == '--scale':
-                self.opt['scaling'] = float(a)
+            # elif o == '--scale':
+            #     self.opt['scaling'] = float(a)
             elif o == '-c' or o == '--color':
                 if a in ['Gi', 'Bi', 'Ri', 'all']:
                     self.opt['color'] = a
@@ -349,6 +366,8 @@ class MainApp:
                     print(f"Invalid color code {a}. Available color codes are: Gi, Bi, Ri")
             elif o == '--plot':
                 self.opt['plot'] = a.upper()
+            elif o == '--lrgb':
+                self.opt['lrgb'] = True
             elif o == '-h' or o == '--help':
                 self.usage()
                 exit(0)
